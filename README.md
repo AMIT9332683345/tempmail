@@ -5,7 +5,7 @@ A production-ready, full-stack temporary email generator and real-time demo inbo
 ## Key Features
 
 - **Cryptographically Secure Aliases**: Generates unique disposable email addresses (`adjective.noun.hex@yourdomain`) paired with 256-bit secret access tokens (stored only as SHA-256 hashes).
-- **Real Inbound Email Receiving**: Receives genuine emails via Mailgun (or compatible HMAC-signed webhooks) at `POST /api/webhooks/inbound` with cryptographic signature verification and replay-window protection.
+- **Real Inbound Email Receiving**: Receives genuine emails through Resend's managed receiving domain at `POST /api/webhooks/inbound`, verifies Svix signatures, and fetches message bodies from Resend.
 - **Intelligent OTP Detection**: Automatically extracts 4–8 digit verification codes from email subjects and bodies while filtering out phone numbers, dates, years, currency amounts, and invoice numbers.
 - **Real-Time & Auto-Refresh Inbox**: Pushes new emails instantly over authenticated Socket.IO rooms, backed by a 5-second automatic polling fallback and manual refresh.
 - **Automatic Expiration (TTL)**: MongoDB TTL indexes automatically purge expired email addresses and messages.
@@ -51,7 +51,7 @@ temp-mail-platform/
    ```bash
    cp .env.example .env
    ```
-   Fill in `MONGODB_URI`, `EMAIL_DOMAIN`, `EMAIL_WEBHOOK_SECRET`, and `JWT_SECRET`.
+   Fill in `MONGODB_URI`, `EMAIL_DOMAIN` (your Resend managed `*.resend.app` receiving domain), `EMAIL_PROVIDER_API_KEY`, `EMAIL_WEBHOOK_SECRET`, and `JWT_SECRET`.
 
 2. **Start the Backend:**
    ```bash

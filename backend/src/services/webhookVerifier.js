@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const { env } = require('../config/env');
 
-const MAX_TIMESTAMP_AGE_SECONDS = 15 * 60; // 15 minutes replay window
+const MAX_TIMESTAMP_AGE_SECONDS = 5 * 60;
 
 function safeCompareHex(a, b) {
   if (!a || !b) return false;
@@ -12,11 +12,7 @@ function safeCompareHex(a, b) {
 }
 
 /**
- * Validates Mailgun webhook signatures:
- * Mailgun sends signature: { timestamp, token, signature } (JSON)
- * OR flat fields timestamp, token, signature (multipart/form-data or urlencoded).
- *
- * Also supports generic HMAC-SHA256 `x-webhook-signature` header for custom relays.
+ * Validates Resend's Svix signature over the exact raw JSON request body.
  */
 function verifyWebhookSignature(req) {
   const secret = env.emailWebhookSecret;
@@ -27,46 +23,40 @@ function verifyWebhookSignature(req) {
     };
   }
 
-  // 1. Check Mailgun signature object or flat fields
-  const sigObj = req.body && typeof req.body.signature === 'object' ? req.body.signature : null;
-  const timestamp = sigObj ? sigObj.timestamp : req.body?.timestamp;
-  const token = sigObj ? sigObj.token : req.body?.token;
-  const signature = sigObj ? sigObj.signature : req.body?.signature;
-
-  if (timestamp && token && typeof signature === 'string') {
-    const tsNum = Number(timestamp);
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (!Number.isFinite(tsNum) || Math.abs(nowSec - tsNum) > MAX_TIMESTAMP_AGE_SECONDS) {
-      return { valid: false, reason: 'Webhook timestamp is expired or invalid.' };
-    }
-
-    const expected = crypto
-      .createHmac('sha256', secret)
-      .update(`${timestamp}${token}`)
-      .digest('hex');
-
-    if (safeCompareHex(expected, signature)) {
-      return { valid: true, provider: 'mailgun' };
-    }
-    return { valid: false, reason: 'Invalid Mailgun webhook signature.' };
+  const id = req.headers['svix-id'];
+  const timestamp = req.headers['svix-timestamp'];
+  const signatureHeader = req.headers['svix-signature'];
+  if (!id || !timestamp || !signatureHeader || typeof req.rawBody !== 'string') {
+    return { valid: false, reason: 'Missing Svix signature headers or raw request body.' };
   }
 
-  // 2. Fallback: Generic HMAC-SHA256 header (`x-webhook-signature`) over rawBody or JSON body
-  const headerSig = req.headers['x-webhook-signature'];
-  if (typeof headerSig === 'string' && headerSig.length > 0) {
-    const payload = req.rawBody || JSON.stringify(req.body || {});
-    const expected = crypto
-      .createHmac('sha256', secret)
-      .update(payload)
-      .digest('hex');
-
-    if (safeCompareHex(expected, headerSig.replace(/^sha256=/i, ''))) {
-      return { valid: true, provider: 'hmac-header' };
-    }
-    return { valid: false, reason: 'Invalid x-webhook-signature header.' };
+  const timestampSeconds = Number(timestamp);
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(timestampSeconds) || Math.abs(nowSeconds - timestampSeconds) > MAX_TIMESTAMP_AGE_SECONDS) {
+    return { valid: false, reason: 'Webhook timestamp is expired or invalid.' };
   }
 
-  return { valid: false, reason: 'Missing webhook signature credentials.' };
+  let key;
+  try {
+    const encodedSecret = secret.replace(/^whsec_/, '');
+    key = Buffer.from(encodedSecret, 'base64');
+    if (key.length === 0) throw new Error('Empty signing key');
+  } catch (_err) {
+    return { valid: false, reason: 'EMAIL_WEBHOOK_SECRET is not a valid Svix signing secret.' };
+  }
+
+  const expected = crypto.createHmac('sha256', key).update(`${id}.${timestamp}.${req.rawBody}`).digest('base64');
+  const signatures = String(signatureHeader).split(/\s+/).flatMap((entry) => {
+    const match = entry.match(/^v1,([^,]+)$/);
+    return match ? [match[1]] : [];
+  });
+  const expectedBuffer = Buffer.from(expected, 'base64');
+  const valid = signatures.some((signature) => {
+    const suppliedBuffer = Buffer.from(signature, 'base64');
+    return suppliedBuffer.length === expectedBuffer.length && crypto.timingSafeEqual(suppliedBuffer, expectedBuffer);
+  });
+
+  return valid ? { valid: true, provider: 'resend' } : { valid: false, reason: 'Invalid Svix webhook signature.' };
 }
 
 module.exports = { verifyWebhookSignature };

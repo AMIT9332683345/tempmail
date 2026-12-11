@@ -1,4 +1,4 @@
-# Deployment Guide — MongoDB Atlas, Mailgun, Render & Vercel
+# Deployment Guide — MongoDB Atlas, Resend, Render & Vercel
 
 ## 1. MongoDB Atlas Setup
 
@@ -11,21 +11,13 @@
    ```
 5. Mongoose automatically creates the `expiresAt` TTL indexes (`expireAfterSeconds: 0`) on `email_addresses` and `messages` at startup.
 
-## 2. Custom Domain, MX Records & Mailgun Inbound Routing
+## 2. Resend Inbound Email Setup (No Custom Domain Required)
 
-1. **Choose a dedicated subdomain** for temporary mail (e.g., `mail.yourdomain.com`) so it does not interfere with your root domain email.
-2. **Add the domain in Mailgun** (`Sending` → `Domains` → `Add New Domain`).
-3. **Configure DNS records** at your DNS provider (Cloudflare, Route53, Namecheap, etc.):
-   - Add the **MX records** provided by Mailgun (typically `mxa.mailgun.org` priority `10` and `mxb.mailgun.org` priority `10`) for `mail.yourdomain.com`.
-   - Add the **TXT (SPF)** and **DKIM** records if you also plan to send test emails from the domain.
-4. **Create a Catch-All Inbound Route in Mailgun** (`Receiving` → `Create Route`):
-   - **Expression Type:** `Match Recipient`
-   - **Recipient:** `.*@mail.yourdomain.com`
-   - **Action — Forward:** `https://<your-render-backend>.onrender.com/api/webhooks/inbound`
-   - **Action — Store and notify:** Optional
-   - **Priority:** `0`
-5. **Copy your Webhook Signing Key:**
-   - In Mailgun (`API Security` → `HTTP webhook signing key`), copy the signing key and set it as `EMAIL_WEBHOOK_SECRET` on Render.
+1. In Resend, open **Emails → Receiving → Receiving address** and copy the managed `*.resend.app` receiving domain. Use this as `EMAIL_DOMAIN`; no custom domain or DNS records are needed.
+2. Create an API key in **API Keys** with receiving email read access and save it as `EMAIL_PROVIDER_API_KEY`.
+3. Open **Webhooks → Add Webhook**, set endpoint to `https://<your-render-backend>.onrender.com/api/webhooks/inbound`, and subscribe to `email.received`.
+4. Copy the webhook signing secret (`whsec_...`) into `EMAIL_WEBHOOK_SECRET`.
+5. The webhook endpoint verifies the Svix signature over the raw request body and fetches full message content from Resend's receiving API.
 
 ## 3. Backend Deployment on Render
 
@@ -43,9 +35,9 @@
    - `MONGODB_URI=<your-atlas-uri>`
    - `FRONTEND_URL=https://<your-vercel-app>.vercel.app`
    - `BACKEND_URL=https://<your-render-backend>.onrender.com`
-   - `EMAIL_PROVIDER_API_KEY=<your-mailgun-api-key>`
-   - `EMAIL_WEBHOOK_SECRET=<your-mailgun-webhook-signing-key>`
-   - `EMAIL_DOMAIN=mail.yourdomain.com`
+   - `EMAIL_PROVIDER_API_KEY=re_<your-resend-api-key>`
+   - `EMAIL_WEBHOOK_SECRET=whsec_<your-resend-signing-secret>`
+   - `EMAIL_DOMAIN=<your-managed-id>.resend.app`
    - `JWT_SECRET=<64-char-random-hex-secret>`
    - `INBOX_TTL_MINUTES=15`
 
@@ -65,6 +57,7 @@
 ## 5. End-to-End Verification Checklist
 
 1. Visit `https://<your-render-backend>.onrender.com/api/health` and confirm `status: "ok"` and `database: "connected"`.
-2. Open your Vercel frontend URL; confirm a unique `@mail.yourdomain.com` address is generated with a `15:00` countdown.
-3. From an authorized email account (e.g., Gmail/Outlook), send a real email with subject `Your verification code is 482910` to the generated address.
-4. Confirm the email appears in the inbox within seconds via Socket.IO, the `482910` OTP appears in the **Detected Verification Code** spotlight card, and **Copy OTP** works.
+2. Open your Vercel frontend URL; confirm a unique address at your managed `@<id>.resend.app` domain is generated with a `15:00` countdown.
+3. From Gmail/Outlook, send a real email with subject `Your verification code is 482910` to the generated address.
+4. In Resend Receiving, confirm the email and `email.received` webhook delivery succeed.
+5. Confirm the backend fetches the email body, the message appears via Socket.IO, and OTP `482910` appears in the **Detected Verification Code** card.

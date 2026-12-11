@@ -71,25 +71,34 @@ function runUnitTests() {
   assert.notStrictEqual(hashToken(token), token, 'Hash must not equal raw token');
 
   // 3. Webhook signature verification tests
-  env.emailWebhookSecret = 'test_webhook_secret_123';
+  const signingKey = crypto.randomBytes(32);
+  env.emailWebhookSecret = `whsec_${signingKey.toString('base64')}`;
   const ts = String(Math.floor(Date.now() / 1000));
-  const mgToken = 'random_mailgun_token';
-  const validSig = crypto
-    .createHmac('sha256', env.emailWebhookSecret)
-    .update(`${ts}${mgToken}`)
-    .digest('hex');
+  const svixId = 'msg_test_123';
+  const rawBody = JSON.stringify({ type: 'email.received' });
+  const validSig = crypto.createHmac('sha256', signingKey).update(`${svixId}.${ts}.${rawBody}`).digest('base64');
 
   const validRes = verifyWebhookSignature({
-    body: { timestamp: ts, token: mgToken, signature: validSig },
-    headers: {},
+    body: { type: 'email.received' },
+    rawBody,
+    headers: { 'svix-id': svixId, 'svix-timestamp': ts, 'svix-signature': `v1,${validSig}` },
   });
-  assert.strictEqual(validRes.valid, true, 'Valid Mailgun signature should pass');
+  assert.strictEqual(validRes.valid, true, 'Valid Resend/Svix signature should pass');
 
-  const invalidRes = verifyWebhookSignature({
-    body: { timestamp: ts, token: mgToken, signature: '0'.repeat(64) },
-    headers: {},
+  const invalidRes = verifyWebhookSignature({ body: { type: 'email.received' }, rawBody, headers: {
+    'svix-id': svixId, 'svix-timestamp': ts, 'svix-signature': `v1,${Buffer.alloc(32).toString('base64')}`,
+  } });
+  assert.strictEqual(invalidRes.valid, false, 'Tampered Resend/Svix signature should fail');
+
+  const staleRes = verifyWebhookSignature({
+    rawBody,
+    headers: {
+      'svix-id': svixId,
+      'svix-timestamp': String(Math.floor(Date.now() / 1000) - 301),
+      'svix-signature': `v1,${validSig}`,
+    },
   });
-  assert.strictEqual(invalidRes.valid, false, 'Tampered Mailgun signature should fail');
+  assert.strictEqual(staleRes.valid, false, 'Stale Resend/Svix signature should fail');
 
   console.log('All unit tests passed!');
 }

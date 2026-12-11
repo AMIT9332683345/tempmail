@@ -14,6 +14,12 @@ const { emitInboxCleared, emitMessageDeleted } = require('../socket/socketManage
  */
 async function generateEmail(req, res, next) {
   try {
+    if (!env.emailDomain) {
+      return res.status(503).json({
+        error: 'EmailReceivingNotConfigured',
+        message: 'Set EMAIL_DOMAIN to your Resend managed receiving domain (for example, your-id.resend.app).',
+      });
+    }
     const ttlMs = env.inboxTtlMinutes * 60 * 1000;
     const now = new Date();
     const expiresAt = new Date(now.getTime() + ttlMs);

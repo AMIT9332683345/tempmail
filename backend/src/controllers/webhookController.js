@@ -4,6 +4,7 @@ const { verifyWebhookSignature } = require('../services/webhookVerifier');
 const { detectOtp } = require('../services/otpDetector');
 const { sanitizeEmailHtml } = require('../services/htmlSanitizer');
 const { emitNewMessage } = require('../socket/socketManager');
+const { env } = require('../config/env');
 
 function extractEmailAddresses(rawField) {
   if (!rawField) return [];
@@ -27,7 +28,7 @@ function parseReceivedDate(body) {
 
 /**
  * POST /api/webhooks/inbound
- * Receives real inbound emails from Mailgun (or compatible signed webhooks),
+ * Receives Resend inbound email notifications,
  * verifies signatures, extracts OTPs, sanitizes HTML, saves to MongoDB,
  * and pushes real-time updates via Socket.IO.
  */
@@ -42,15 +43,12 @@ async function handleInboundWebhook(req, res, next) {
     }
 
     const body = req.body || {};
+    if (body.type !== 'email.received') {
+      return res.status(200).json({ status: 'ignored', reason: 'unsupported_event' });
+    }
 
-    // Extract candidate recipient addresses
-    const recipientCandidates = [
-      ...extractEmailAddresses(body.recipient),
-      ...extractEmailAddresses(body.to),
-      ...extractEmailAddresses(body.To),
-      ...extractEmailAddresses(body['stripped-recipient']),
-    ];
-    const uniqueRecipients = [...new Set(recipientCandidates)];
+    const data = body.data || {};
+    const uniqueRecipients = [...new Set(extractEmailAddresses(data.to).map((address) => address.toLowerCase()))];
 
     if (uniqueRecipients.length === 0) {
       return res.status(400).json({
@@ -74,12 +72,32 @@ async function handleInboundWebhook(req, res, next) {
       });
     }
 
-    const sender = String(body.sender || body.from || body.From || 'Unknown Sender').trim().slice(0, 320);
-    const subject = String(body.subject || body.Subject || '(No Subject)').trim().slice(0, 500);
-    const textBody = String(body['body-plain'] || body['stripped-text'] || body.text || body.textBody || '');
-    const rawHtml = String(body['body-html'] || body['stripped-html'] || body.html || body.htmlBody || '');
+    if (!env.emailProviderApiKey) {
+      const error = new Error('EMAIL_PROVIDER_API_KEY is not configured.');
+      error.statusCode = 503;
+      throw error;
+    }
+
+    const emailId = String(data.email_id || '').trim();
+    if (!emailId) return res.status(400).json({ error: 'ValidationError', message: 'Missing email_id in Resend event.' });
+
+    const upstream = await fetch(`https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}`, {
+      headers: { Authorization: `Bearer ${env.emailProviderApiKey}` },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!upstream.ok) {
+      const error = new Error(`Resend receiving API returned ${upstream.status}.`);
+      error.statusCode = upstream.status === 429 || upstream.status >= 500 ? 503 : 502;
+      throw error;
+    }
+    const email = await upstream.json();
+
+    const sender = String(data.from || email.from || 'Unknown Sender').trim().slice(0, 320);
+    const subject = String(data.subject || email.subject || '(No Subject)').trim().slice(0, 500);
+    const textBody = String(email.text || email.text_body || '');
+    const rawHtml = String(email.html || email.html_body || '');
     const htmlBody = sanitizeEmailHtml(rawHtml);
-    const receivedAt = parseReceivedDate(body);
+    const receivedAt = parseReceivedDate({ timestamp: data.created_at });
 
     const otpCode = detectOtp({ subject, textBody, htmlBody });
 
